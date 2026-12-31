@@ -23,7 +23,7 @@ if __name__ == "__main__":
             _, body = call("/readyz")
             active = json.loads(body)["model_version"]
             break
-        except URLError:
+        except (URLError, ConnectionError, TimeoutError):
             if attempt == 44:
                 raise
             time.sleep(1)
