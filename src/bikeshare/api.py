@@ -133,7 +133,13 @@ def create_app(
 
     @app.get("/metrics", include_in_schema=False)
     def metrics() -> Response:
-        return Response(generate_latest(telemetry), media_type=CONTENT_TYPE_LATEST)
+        try:
+            monitor_metrics = (store.path.parent / "monitor.prom").read_bytes()
+        except FileNotFoundError:
+            monitor_metrics = b""
+        return Response(
+            generate_latest(telemetry) + monitor_metrics, media_type=CONTENT_TYPE_LATEST
+        )
 
     @app.post(
         "/v1/forecasts",
