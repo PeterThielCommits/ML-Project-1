@@ -1,0 +1,52 @@
+services:
+  api:
+    image: bikeshare-ml:local
+    build:
+      context: .
+      additional_contexts:
+        model: ./var/registry
+    environment:
+      BIKESHARE_LABEL_TOKEN: ${BIKESHARE_LABEL_TOKEN:-}
+    ports:
+      - "127.0.0.1:${BIKESHARE_PORT:-8090}:8080"
+    volumes:
+      - events:/var/lib/bikeshare
+      - models:/opt/bikeshare/registry:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+  monitor:
+    image: bikeshare-ml:local
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["bikeshare", "watch", "--refresh", "--interval", "60"]
+    healthcheck:
+      disable: true
+    volumes:
+      - events:/var/lib/bikeshare
+      - models:/opt/bikeshare/registry
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.11.1@sha256:759ea6db49103737f2a6f420b0d1632062d8ad99dec086c76db605fd0bf23e15
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./ops/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/alerts.yaml:/etc/prometheus/alerts.yml:ro
+      - telemetry:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    restart: unless-stopped
+volumes:
+  events:
+  models:
+  telemetry:

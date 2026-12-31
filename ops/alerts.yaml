@@ -1,0 +1,46 @@
+groups:
+  - name: bikeshare
+    rules:
+      - alert: BikeshareApiUnavailable
+        expr: up{job="bikeshare"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Prometheus cannot scrape the forecast API"
+      - alert: BikeshareForecastErrors
+        expr: |
+          (sum(rate(bikeshare_http_requests_total{route="/v1/forecasts",status=~"5.."}[5m]))
+          / sum(rate(bikeshare_http_requests_total{route="/v1/forecasts"}[5m]))) > 0.05
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 5% of forecast requests return a server error"
+      - alert: BikeshareMonitorStale
+        expr: |
+          (up{job="bikeshare"} == 1)
+          unless on(job, instance)
+          (time() - bikeshare_monitor_last_run_timestamp_seconds < 900)
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "No successful monitor run in the past 15 minutes"
+      - alert: BikeshareCovariateDrift
+        expr: bikeshare_monitor_drift_signals > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Forecast inputs or predictions moved away from the reference"
+      - alert: BikeshareLabelCoverageLow
+        expr: |
+          (bikeshare_monitor_forecasts >= 100)
+          and (bikeshare_monitor_label_coverage_ratio < 0.75)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Too few on-time forecasts have mature labels"
+      - alert: BikeshareQualityDegraded
+        expr: bikeshare_monitor_refresh_recommended == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Two mature forecast weeks exceeded the active model's WAPE limit"
