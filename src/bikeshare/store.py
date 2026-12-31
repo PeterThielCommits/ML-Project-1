@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS forecasts (
     issued_at TEXT NOT NULL,
     UNIQUE(model_version, service_date, hour)
 );
+CREATE INDEX IF NOT EXISTS forecast_hour ON forecasts(service_date, hour);
 CREATE TABLE IF NOT EXISTS outcomes (
     forecast_id TEXT PRIMARY KEY REFERENCES forecasts(id) ON DELETE CASCADE,
     rentals INTEGER NOT NULL CHECK(rentals >= 0),
@@ -129,6 +130,13 @@ class Store:
                 if row["rentals"] != rentals:
                     raise Conflict("a different outcome is already recorded")
                 return False
+            conflict = conn.execute(
+                """SELECT 1 FROM forecasts f JOIN outcomes o ON o.forecast_id = f.id
+                   WHERE f.service_date = ? AND f.hour = ? AND o.rentals <> ? LIMIT 1""",
+                (forecast["service_date"], forecast["hour"], rentals),
+            ).fetchone()
+            if conflict is not None:
+                raise Conflict("a different outcome already exists for this service hour")
             conn.execute(
                 "INSERT INTO outcomes (forecast_id, rentals, received_at) VALUES (?, ?, ?)",
                 (forecast_id, rentals, _timestamp(at)),
@@ -137,13 +145,12 @@ class Store:
 
     def observations(
         self,
-        version: str,
+        version: str | None,
         start: date,
         end: date,
         as_of: datetime,
-        *,
-        on_time_only: bool = True,
     ) -> list[Observation]:
+        """Return one on-time snapshot per hour, with outcomes visible at as_of."""
         cutoff = _timestamp(as_of)
         with self.connect() as conn:
             rows = conn.execute(
@@ -151,25 +158,22 @@ class Store:
                           f.issued_at, f.service_date, f.hour
                    FROM forecasts f LEFT JOIN outcomes o
                    ON f.id = o.forecast_id AND o.received_at <= ?
-                   WHERE f.model_version = ? AND f.service_date >= ? AND f.service_date < ?
-                   AND f.issued_at <= ? ORDER BY f.service_date, f.hour""",
-                (cutoff, version, start.isoformat(), end.isoformat(), cutoff),
+                   WHERE f.service_date >= ? AND f.service_date < ?
+                   AND f.issued_at <= ? AND (f.model_version = ? OR ? IS NULL)
+                   ORDER BY f.service_date, f.hour, o.rentals IS NOT NULL DESC,
+                            f.issued_at DESC, f.model_version""",
+                (cutoff, start.isoformat(), end.isoformat(), cutoff, version, version),
             ).fetchall()
-        return [
-            Observation(
-                ForecastInput.model_validate_json(row["features"]),
-                row["forecast"],
-                row["lower"],
-                row["upper"],
-                row["rentals"],
-            )
-            for row in rows
-            if not on_time_only
-            or row["issued_at"]
-            <= _timestamp(
-                service_hour_start(
-                    date.fromisoformat(row["service_date"]),
-                    row["hour"],
+        selected = {}
+        for row in rows:
+            key = row["service_date"], row["hour"]
+            target = service_hour_start(date.fromisoformat(key[0]), key[1])
+            if key not in selected and row["issued_at"] <= _timestamp(target):
+                selected[key] = Observation(
+                    ForecastInput.model_validate_json(row["features"]),
+                    row["forecast"],
+                    row["lower"],
+                    row["upper"],
+                    row["rentals"],
                 )
-            )
-        ]
+        return list(selected.values())

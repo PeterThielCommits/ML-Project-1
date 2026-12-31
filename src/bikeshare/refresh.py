@@ -67,7 +67,7 @@ def train_challenger(
             ("validation", 180, 10),
         )
     ):
-        rows = store.observations(champion.version, boundaries[idx], boundaries[idx + 1], now)
+        rows = store.observations(None, boundaries[idx], boundaries[idx + 1], now)
         parts[name] = _eligible_rows(rows, name, minimum, days)
     candidate = fit(parts["train"], "absolute_error")
     cal_features = inputs_of(parts["calibration"])

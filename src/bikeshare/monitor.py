@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -84,7 +84,8 @@ def evaluate(
     policy: MonitorPolicy = MonitorPolicy(),
 ) -> dict:
     # Evaluate complete Monday-to-Monday local weeks after an outcome arrival grace period.
-    effective = (as_of.astimezone(SERVICE_ZONE) - timedelta(hours=policy.maturity_hours)).date()
+    mature_at = as_of.astimezone(UTC) - timedelta(hours=policy.maturity_hours)
+    effective = mature_at.astimezone(SERVICE_ZONE).date()
     end = effective - timedelta(days=effective.weekday())
     windows = []
     for offset in (0, 7):
