@@ -1,18 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS build
-COPY --from=uv /uv /usr/local/bin/uv
-WORKDIR /opt/bikeshare
-ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_CACHE=1
-COPY pyproject.toml uv.lock ./
-RUN --mount=type=secret,id=ca_bundle,target=/run/secrets/ca_bundle \
-    if [ -f /run/secrets/ca_bundle ]; then export SSL_CERT_FILE=/run/secrets/ca_bundle; fi; \
-    uv sync --locked --no-dev --no-install-project
-COPY src ./src
-RUN --mount=type=secret,id=ca_bundle,target=/run/secrets/ca_bundle \
-    if [ -f /run/secrets/ca_bundle ]; then export SSL_CERT_FILE=/run/secrets/ca_bundle; fi; \
-    uv sync --locked --no-dev --no-editable
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS release
 ARG CODE_REVISION=unavailable
 LABEL org.opencontainers.image.source="https://github.com/PeterThielCommits/ML-Project-1" \
       org.opencontainers.image.revision=$CODE_REVISION
@@ -21,9 +9,21 @@ ENV PATH="/opt/bikeshare/.venv/bin:$PATH" \
     BIKESHARE_CODE_REVISION=$CODE_REVISION \
     BIKESHARE_STATE=/var/lib/bikeshare BIKESHARE_REGISTRY=/opt/bikeshare/registry
 WORKDIR /opt/bikeshare
-RUN mkdir -p /var/lib/bikeshare && chown 10001:10001 /var/lib/bikeshare
-COPY --from=build /opt/bikeshare/.venv ./.venv
-COPY --chown=10001:10001 --from=model / ./registry
+
+# The installer and build inputs are mounts. Only the environment and model persist.
+RUN --mount=type=bind,from=uv,source=/uv,target=/bin/uv \
+    --mount=type=bind,source=.,target=/build-src \
+    --mount=type=bind,from=model,source=/,target=/build-registry \
+    --mount=type=secret,id=ca_bundle,target=/run/secrets/ca_bundle \
+    set -eu; \
+    if [ -f /run/secrets/ca_bundle ]; then export SSL_CERT_FILE=/run/secrets/ca_bundle; fi; \
+    export UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 UV_LINK_MODE=copy; \
+    export UV_PROJECT_ENVIRONMENT=/opt/bikeshare/.venv; \
+    /bin/uv sync --project /build-src --locked --no-dev --no-editable; \
+    mkdir -p "$BIKESHARE_STATE" "$BIKESHARE_REGISTRY"; \
+    cp -a /build-registry/. "$BIKESHARE_REGISTRY/"; \
+    chown -R 10001:10001 "$BIKESHARE_STATE" "$BIKESHARE_REGISTRY"
+
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=20s --timeout=4s --start-period=15s \
