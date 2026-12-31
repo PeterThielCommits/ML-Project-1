@@ -1,0 +1,103 @@
+name: ML pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ml-pipeline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Tests, historical replay and container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.13.9"
+          enable-cache: true
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Check code and run tests
+        run: make check
+      - name: Train on the pinned real dataset and test operating scenarios
+        env:
+          BIKESHARE_CODE_REVISION: ${{ github.sha }}
+        run: |
+          uv run --locked bikeshare fetch
+          uv run --locked bikeshare train --activate > var/bootstrap.json
+          make replays
+      - name: Build the release image
+        run: make image
+      - name: Verify Compose and Prometheus rule syntax
+        run: |
+          docker compose config --quiet
+          docker compose run --no-deps --rm --entrypoint /bin/promtool prometheus \
+            check config /etc/prometheus/prometheus.yml
+      - name: Verify the release through its HTTP interface
+        env:
+          BIKESHARE_LABEL_TOKEN: ci-outcome-test
+        run: |
+          trap 'docker compose logs --no-color api monitor; docker compose down -v' EXIT
+          make compose
+          uv run --locked python scripts/smoke.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ml-evidence
+          path: |
+            var/bootstrap.json
+            var/replay-summary.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish verified OCI image to GHCR
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.13.9"
+          enable-cache: true
+      - name: Build the model for this commit
+        env:
+          BIKESHARE_CODE_REVISION: ${{ github.sha }}
+        run: |
+          uv python install 3.12
+          uv run --locked bikeshare fetch
+          uv run --locked bikeshare train --activate > var/bootstrap.json
+          make image
+      - name: Smoke-test the exact release image
+        env:
+          BIKESHARE_LABEL_TOKEN: ci-outcome-test
+        run: |
+          trap 'docker compose logs --no-color api; docker compose down -v' EXIT
+          docker compose up -d --no-build api
+          uv run --locked python scripts/smoke.py
+      - name: Publish commit tag and record digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag bikeshare-ml:local "$image"
+          docker push "$image"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          printf 'Image tag: `%s`\n\nDeployment digest: `%s`\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
